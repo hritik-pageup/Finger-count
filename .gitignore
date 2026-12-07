@@ -1,0 +1,10 @@
+.venv/
+.venv_mp/
+__pycache__/
+faces_dataset/
+visitor_log/
+attendance_logs/
+trainer.yml
+*.pyc
+names.json.bak
+.venv_311/
