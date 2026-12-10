@@ -1,157 +1,81 @@
-import cv2
-import mediapipe as mp
 import math
 
+import cv2
+import mediapipe as mp
+
+TIP_IDS = [4, 8, 12, 16, 20]
+FINGER_NAMES = ["Thumb", "Index", "Middle", "Ring", "Pinky"]
+
+
+def _dist(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
 class HandDetector:
-    """
-    Finds Hands using the mediapipe library. Exports the landmarks
-    in pixel format. Adds extra functionalities like finding how
-    many fingers are up or the distance between two fingers. Also
-    provides bounding box info.
-    """
+    """Detects every hand in the frame (up to `max_hands`) with MediaPipe and counts raised fingers per hand."""
 
-    def __init__(self, mode=False, max_hands=2, detection_con=0.5, track_con=0.5):
-        self.mode = mode
-        self.max_hands = max_hands
-        self.detection_con = detection_con
-        self.track_con = track_con
-
-        self.mpHands = mp.solutions.hands
-        self.hands = self.mpHands.Hands(
-            static_image_mode=self.mode,
-            max_num_hands=self.max_hands,
-            min_detection_confidence=self.detection_con,
-            min_tracking_confidence=self.track_con
+    def __init__(self, max_hands=10, detection_con=0.7, track_con=0.5):
+        self.mp_hands = mp.solutions.hands
+        self.hands = self.mp_hands.Hands(
+            static_image_mode=False,
+            max_num_hands=max_hands,
+            min_detection_confidence=detection_con,
+            min_tracking_confidence=track_con,
         )
-        self.mpDraw = mp.solutions.drawing_utils
-        self.tipIds = [4, 8, 12, 16, 20]
-        self.fingers = []
-        self.lmList = []
+        self.mp_draw = mp.solutions.drawing_utils
 
-    def find_hands(self, img, draw=True):
+    @staticmethod
+    def fingers_up(pts):
         """
-        Finds hands in a BGR image.
-        :param img: Image to find the hands in.
-        :param draw: Flag to draw the output on the image.
-        :return: Image with or without drawings
+        Returns [thumb, index, middle, ring, pinky] as 0/1.
+        Uses distances instead of x/y comparisons, so it works for either
+        hand and for tilted or rotated hands.
         """
-        imgRGB = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-        self.results = self.hands.process(imgRGB)
+        wrist = pts[0]
+        pinky_mcp = pts[17]
+        fingers = []
 
-        if self.results.multi_hand_landmarks:
-            for handLms in self.results.multi_hand_landmarks:
-                if draw:
-                    self.mpDraw.draw_landmarks(img, handLms, self.mpHands.HAND_CONNECTIONS)
-        return img
+        # Thumb: extended when its tip is farther from the pinky knuckle than its IP joint.
+        fingers.append(1 if _dist(pts[4], pinky_mcp) > _dist(pts[3], pinky_mcp) * 1.1 else 0)
 
-    def find_position(self, img, hand_no=0, draw=True):
-        """
-        Finds landmarks of a specific hand and returns their position
-        and the bounding box.
-        """
-        xList = []
-        yList = []
-        bbox = []
-        self.lmList = []
-        if self.results.multi_hand_landmarks:
-            myHand = self.results.multi_hand_landmarks[hand_no]
-            for id, lm in enumerate(myHand.landmark):
-                h, w, c = img.shape
-                cx, cy = int(lm.x * w), int(lm.y * h)
-                xList.append(cx)
-                yList.append(cy)
-                self.lmList.append([id, cx, cy])
-                if draw:
-                    cv2.circle(img, (cx, cy), 5, (255, 0, 255), cv2.FILLED)
-
-            xmin, xmax = min(xList), max(xList)
-            ymin, ymax = min(yList), max(yList)
-            bbox = xmin, ymin, xmax, ymax
-
-            if draw:
-                cv2.rectangle(img, (xmin - 20, ymin - 20), (xmax + 20, ymax + 20),
-                              (0, 255, 0), 2)
-
-        return self.lmList, bbox
-
-    def fingers_up(self, hand_type="Right"):
-        """
-        Finds how many fingers are open and returns a list of length 5.
-        Considers handedness (Left vs Right hand) for the thumb.
-        """
-        fingers = [] # [Thumb, Index, Middle, Ring, Pinky]
-        
-        if len(self.lmList) == 0:
-            return [0, 0, 0, 0, 0]
-
-        # Thumb
-        # For Right Hand: Thumb is open if tip.x < ip.x (points to left)
-        # For Left Hand: Thumb is open if tip.x > ip.x (points to right)
-        # Note: MediaPipe assumes mirror image by default for selfie view? 
-        # Usually: 
-        # Right Hand -> Thumb on left side of hand. Open if x is SMALLER than knuckle.
-        # But wait, main.py does cv2.flip(img, 1) BEFORE calling find_hands.
-        # So it is a mirror image.
-        
-        # Adjust logic based on hand_type detection if needed, but simple relative x often works.
-        # Let's use the explicit hand_type passed in which comes from get_handedness
-        
-        # Tip x < IP x  => Open for Right Hand?
-        # Let's stick to standard logic. 
-        if hand_type == "Right":
-            if self.lmList[self.tipIds[0]][1] > self.lmList[self.tipIds[0] - 1][1]:
-                fingers.append(1)
-            else:
-                fingers.append(0)
-        else: # Left Hand
-            if self.lmList[self.tipIds[0]][1] < self.lmList[self.tipIds[0] - 1][1]:
-                fingers.append(1)
-            else:
-                fingers.append(0)
-
-        # 4 Fingers
-        for id in range(1, 5):
-            if self.lmList[self.tipIds[id]][2] < self.lmList[self.tipIds[id] - 2][2]:
-                fingers.append(1)
-            else:
-                fingers.append(0)
-
-        self.fingers = fingers
+        # Other fingers: extended when the tip is farther from the wrist than the PIP joint.
+        for tip in TIP_IDS[1:]:
+            fingers.append(1 if _dist(pts[tip], wrist) > _dist(pts[tip - 2], wrist) else 0)
         return fingers
 
-    def get_handedness(self):
+    def process(self, img, draw=True):
         """
-        Returns the label of the detected hand (Left/Right) and score.
+        Finds hands in a BGR image (already mirrored for selfie view).
+        Returns a list of {"id", "label", "fingers", "total", "bbox"} dicts, one per hand, sorted left to right.
         """
-        if not self.results.multi_hand_landmarks:
-            return "None", 0.0
-            
-        # Assuming single hand for now as per main.py usage (find_hands returns one list structure usually but results has multi)
-        # main.py does: hand_type, _ = hand_detector.get_handedness()
-        
-        if self.results.multi_handedness:
-            # Return info for the first hand detected
-            output = self.results.multi_handedness[0].classification[0]
-            label = output.label
-            score = output.score
-            return label, score
-        return "None", 0.0
+        h, w = img.shape[:2]
+        results = self.hands.process(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+        hands = []
 
-    def find_distance(self, p1, p2, img, draw=True, r=15, t=3):
-        """
-        Finds the distance between two landmarks based on their
-        index numbers.
-        """
-        x1, y1 = self.lmList[p1][1:]
-        x2, y2 = self.lmList[p2][1:]
-        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        if not results.multi_hand_landmarks:
+            return hands
 
-        if draw:
-            cv2.line(img, (x1, y1), (x2, y2), (255, 0, 255), t)
-            cv2.circle(img, (x1, y1), r, (255, 0, 255), cv2.FILLED)
-            cv2.circle(img, (x2, y2), r, (255, 0, 255), cv2.FILLED)
-            cv2.circle(img, (cx, cy), r, (0, 0, 255), cv2.FILLED)
-        
-        length = math.hypot(x2 - x1, y2 - y1)
+        for hand_lms, handedness in zip(results.multi_hand_landmarks, results.multi_handedness):
+            pts = [(int(lm.x * w), int(lm.y * h)) for lm in hand_lms.landmark]
+            label = handedness.classification[0].label  # "Left" / "Right"
+            fingers = self.fingers_up(pts)
+            total = sum(fingers)
 
-        return length, img, [x1, y1, x2, y2, cx, cy]
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            bbox = (min(xs), min(ys), max(xs), max(ys))
+
+            hands.append({"label": label, "fingers": fingers, "total": total, "bbox": bbox, "lms": hand_lms})
+
+        # Number hands left-to-right across the screen so IDs are stable and readable.
+        hands.sort(key=lambda hd: hd["bbox"][0])
+        for i, hand in enumerate(hands, start=1):
+            hand["id"] = i
+            lms = hand.pop("lms")
+            if draw:
+                self.mp_draw.draw_landmarks(img, lms, self.mp_hands.HAND_CONNECTIONS)
+                x1, y1, x2, y2 = hand["bbox"]
+                cv2.rectangle(img, (x1 - 20, y1 - 20), (x2 + 20, y2 + 20), (241, 102, 99), 2)
+                cv2.putText(img, f"#{i} {hand['label'][0]}: {hand['total']}", (x1 - 20, y1 - 30),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 0, 255), 2)
+
+        return hands

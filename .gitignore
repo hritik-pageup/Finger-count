@@ -8,3 +8,5 @@ trainer.yml
 *.pyc
 names.json.bak
 .venv_311/
+labels.pickle
+names.json

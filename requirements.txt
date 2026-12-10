@@ -3,5 +3,3 @@ numpy
 mediapipe
 fastapi
 uvicorn
-python-multipart
-axios
